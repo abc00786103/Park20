@@ -1,0 +1,204 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Park 20｜智慧停車場</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;background:#eff3f6;color:#162c44;font:16px "Noto Sans CJK TC",sans-serif}main{max-width:1140px;margin:auto;padding:0 18px}
+header,.row,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{padding:21px 0;justify-content:space-between}strong{background:#143450;color:#a3f5d6;padding:7px 12px;border-radius:9px}h1,h2{margin:0;font-size:21px}h2{font-size:18px}section,dialog{background:white;border:1px solid #dae3ea;border-radius:16px;padding:21px;margin-bottom:15px;color:inherit}
+.stats,.cols,#slots{display:grid;gap:14px;grid-template-columns:repeat(4,1fr)}.stats section:first-child{background:#11334c;color:white}.stats section{padding:14px 21px}.stats b{display:block;font-size:30px;margin-top:3px}
+.cols{grid-template-columns:1fr 1fr}button,label[for=file],select,input{font:inherit;color:inherit;border:1px solid #ccd8e2;background:white;padding:9px 14px;border-radius:9px;cursor:pointer;font-weight:600}button:hover,label:hover{border-color:#008368}button:active{transform:translateY(1px)}.green,.busy{background:#00765f;color:white;border-color:transparent}.blue{background:#173f64;color:white;border-color:transparent}
+input{width:100%;font: bold 24px monospace;letter-spacing:2px;margin:14px 0;cursor:text}
+.row>*{flex:auto;text-align:center}small,footer{font-size:14px;color:#516577}#msg{margin-top:12px;background:#e1f6ed;color:#065941;padding:10px;border-radius:7px;font-weight:bold}#msg.bad{color:#9e301d;background:#ffebe5}
+#slots{grid-template-columns:repeat(5,1fr);gap:8px;margin:16px 0}#slots button{padding:8px 0;font:600 16px monospace}button:disabled{background:#f2f6f9;color:#687a89;cursor:default;border:1px dashed #c2cfd7}
+nav{justify-content:space-between}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}td,th{padding:11px;border-bottom:1px solid #e2e8ed}th{font-size:14px;color:#556b80}dialog{margin:auto;width:min(420px,96%)}dialog::backdrop{background:#0c2544aa}pre{font:17px/1.9 "Noto Sans CJK TC";white-space:pre-wrap}video{width:100%}footer{text-align:center;padding:0 0 25px}
+@media(max-width:800px){.cols{display:block}.stats{grid-template-columns:1fr 1fr;gap:6px}.stats section{margin-bottom:6px}.row{gap:5px}button,label[for=file]{font-size:14px;padding:9px}section{padding:14px}}
+</style>
+<main>
+<header><div class="row"><strong>P / 20</strong><h1>智慧停車場管理系統</h1></div><nav><span id="clock"></span><button onclick="advance(30)">＋30 分鐘</button><button onclick="advance(60)">＋1 小時</button></nav></header>
+<div class="stats"><section>剩餘車位<b id="free"></b></section><section>場內車輛<b id="used"></b></section><section>已結帳車次<b id="count"></b></section><section>累計收入<b id="income"></b></section></div>
+<div class="cols"><section>
+<nav><h2>車輛進出</h2><small id="scan">可手動輸入或辨識車牌</small></nav>
+<input id="plate" placeholder="ABC-1234" aria-label="車牌號碼" list="plates" autocomplete="off"><datalist id="plates"></datalist>
+<div class="row"><label for="file" tabindex="0" onkeydown="if(event.key==='Enter') $('file').click()">圖片辨識</label><input hidden type="file" id="file" accept="image/*" onchange="if(this.files[0]) recognize(this.files[0]);this.value=''"><button onclick="camera()">相機</button><button class="green" onclick="carEnter()">車輛入場</button><button class="blue" onclick="initiateExit()">出場結帳</button></div>
+<div id="msg" role="status">系統就緒，請輸入車牌。</div><small id="warn"></small>
+</section><section><nav><h2>車位配置</h2><small>綠色為使用中，點選可帶入車牌</small></nav><div id="slots"></div><small id="dist"></small></section></div>
+<section><nav><h2 id="heading"></h2><div class="row"><button onclick="historyMode=false;render()">場內車輛</button><button onclick="historyMode=true;render()">結帳紀錄</button><button onclick="exportCSV()">匯出 CSV</button></div></nav><div class="scroll"><table id="list"></table></div></section>
+<footer>首 60 分鐘 30 元，之後每 30 分鐘加 10 元，不足半小時以半小時計，單次上限 200 元。時間快轉適用全場，付款為模擬。</footer>
+<dialog id="pay"><h2>出場結帳</h2><pre id="bill"></pre><select id="method"><option>LINE Pay</option><option>Apple Pay</option><option>街口支付</option><option>信用卡</option></select>　模擬付款<hr><div class="row"><button onclick="$('pay').close()">取消</button><button class="green" onclick="confirmPayment()">確認付款並出場</button></div></dialog>
+<dialog id="cam" onclose="stopCamera()"><video id="video" autoplay muted playsinline></video><div class="row"><button onclick="$('cam').close()">關閉</button><button class="green" onclick="capture()">拍照辨識</button></div></dialog>
+</main>
+<script async onload="this.dataset.ready=1" src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const key = 'park20.final.v1';
+let active = new Map(), records = [], offset = 0, pending, historyMode = false;
+const now = () => Date.now() + offset;
+const stamp = t => new Date(t).toLocaleString('sv-SE');
+const space = n => 'A' + String(n).padStart(2,'0');
+function message(text, bad=false){
+  $('msg').textContent = text;
+  $('msg').className = bad ? 'bad' : '';
+}
+function normalize(raw){
+  const s = raw.normalize('NFKC').toUpperCase().replace(/[\s-]/g,'');
+  if(!/^[A-Z0-9]{4,7}$/.test(s)) return '';
+  return s.length >= 6 ? s.slice(0,-4)+'-'+s.slice(-4) : s;
+}
+function readPlate(){
+  const p = normalize($('plate').value);
+  if(!p) message('請輸入 4 至 7 碼英文字母或數字。',true);
+  else $('plate').value = p;
+  return p;
+}
+function carEnter(){
+  const p = readPlate();
+  if(!p) return;
+  if(active.has(p)) return message(p+' 已在場內，拒絕重複入場。',true);
+  if(active.size >= 20) return message('車位已滿，無法入場。',true);
+  const taken = new Set([...active.values()].map(c=>c.slot));
+  let slot = 1;
+  while(taken.has(slot)) slot++;
+  active.set(p,{slot, start:now()});
+  historyMode = false;
+  commit(p+' 入場成功，請停至 '+space(slot)+'。');
+}
+function calculateFee(minutes){
+  return Math.min(200,30 + 10*Math.ceil(Math.max(0,minutes-60)/30));
+}
+function quote(p,end){
+  const {slot,start} = active.get(p);
+  const minutes = Math.max(1, Math.ceil((end-start)/60000));
+  return {p,slot,start,end,minutes,fee:calculateFee(minutes)};
+}
+function initiateExit(){
+  const p = readPlate();
+  if(!p) return;
+  if(!active.has(p)) return message(p+' 不在場內，拒絕出場。',true);
+  pending = quote(p,now());
+  const b = pending;
+  $('bill').textContent = [p+'　'+space(b.slot),'入場　'+stamp(b.start),'出場　'+stamp(b.end),'停留　'+b.minutes+' 分鐘','應付　NT$ '+b.fee].join('\n');
+  $('pay').showModal();
+}
+$('pay').onclose = ()=>pending=null;
+function confirmPayment(){
+  if(!pending || !$('pay').open) return;
+  const b = pending;
+  records.push({...b,method:$('method').value});
+  active.delete(b.p);
+  $('pay').close();
+  historyMode = true;
+  commit(b.p+' 已收款 '+b.fee+' 元，已釋放 '+space(b.slot)+'。');
+}
+function advance(m){
+  offset += m*60000;
+  commit('全場時間已快轉 '+m+' 分鐘。',false);
+}
+function commit(text,clear=true){
+  if(clear) $('plate').value='';
+  try{localStorage.setItem(key,JSON.stringify({cars:[...active],records,offset}));}
+  catch{$('warn').textContent='無法儲存，關閉頁面後資料可能遺失。'}
+  message(text);
+  render();
+}
+function render(){
+  const t = now();
+  $('clock').textContent = (offset?'模擬 ':'')+stamp(t);
+  $('free').textContent = 20-active.size;
+  $('used').textContent = active.size;
+  $('count').textContent = records.length;
+  $('income').textContent = '$'+records.reduce((sum,r)=>sum+r.fee,0);
+  $('slots').replaceChildren();
+  $('plates').replaceChildren();
+  const rows = [...active.keys()].map(p=>quote(p,t));
+  const buckets=[0,0,0];
+  for(const r of rows){
+    $('plates').append(new Option(r.p,r.p));
+    buckets[r.minutes<=60?0:r.minutes<=180?1:2]++;
+  }
+  $('dist').textContent='停留分布　1 小時內 '+buckets[0]+' 台　1–3 小時 '+buckets[1]+' 台　超過 3 小時 '+buckets[2]+' 台';
+  for(let i=1;i<=20;i++){
+    const b=document.createElement('button'), r=rows.find(x=>x.slot===i);
+    b.textContent=space(i);
+    b.disabled=!r;
+    if(r){
+      b.className='busy';
+      b.title=r.p;
+      b.onclick=()=>{$('plate').value=r.p;message('已選取 '+r.p+'，可按出場結帳。')};
+    }
+    $('slots').append(b);
+  }
+  $('heading').textContent=historyMode?'結帳紀錄':'場內車輛';
+  const table=$('list');
+  table.replaceChildren();
+  function addRow(data,tag='td'){
+    const tr=table.insertRow();
+    for(const value of data){
+      const cell=document.createElement(tag);
+      cell.textContent=value;
+      tr.append(cell);
+    }
+  }
+  addRow(historyMode?headers:['車牌','車位','入場時間','停留分鐘','預估費用（元）'],'th');
+  if(historyMode) [...records].reverse().forEach(r=>addRow(fields(r)));
+  else rows.forEach(r=>addRow([r.p,space(r.slot),stamp(r.start),r.minutes,r.fee]));
+  if(table.rows.length===1){
+    addRow([historyMode?'尚無結帳紀錄':'目前沒有車輛停放']);
+    table.rows[1].cells[0].colSpan=7;
+  }
+}
+const headers=['車牌','車位','入場時間','出場時間','分鐘','金額（元）','付款方式'];
+const fields=r=>[r.p,space(r.slot),stamp(r.start),stamp(r.end),r.minutes,r.fee,r.method];
+function exportCSV(){
+  if(!records.length) return message('尚無結帳紀錄可匯出。',true);
+  const data=[headers,...records.map(fields)].map(row=>row.join(',')).join('\r\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['\ufeff'+data],{type:'text/csv;charset=utf-8'}));
+  a.download='parking.csv';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+async function camera(){
+  try{
+    $('video').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    $('cam').showModal();
+  }catch{message('相機無法開啟，請確認權限或改用圖片。',true)}
+}
+function stopCamera(){
+  $('video').srcObject?.getTracks().forEach(track=>track.stop());
+}
+function capture(){
+  const v=$('video'), c=document.createElement('canvas');
+  if(!v.videoWidth) return;
+  c.width=v.videoWidth;
+  c.height=v.videoHeight;
+  c.getContext('2d').drawImage(v,0,0);
+  $('cam').close();
+  recognize(c);
+}
+let scanId=0;
+async function recognize(image){
+  const id=++scanId;
+  $('plate').value='';
+  $('scan').textContent='辨識中，請稍候…';
+  try{
+    for(let i=0;i<100 && !window.Tesseract;i++) await new Promise(resolve=>setTimeout(resolve,100));
+    const result=await Tesseract.recognize(image,'eng');
+    // 辨識後與手動輸入共用相同格式。
+    if(id!==scanId) return;
+    const p=normalize(result.data.text);
+    if(!p) throw Error();
+    $('plate').value=p;
+    message('辨識結果 '+p+'，核對後請選入場或出場。');
+  }catch{
+    if(id===scanId) message('辨識失敗，請確認網路並裁切至單一車牌，或手動輸入。',true);
+  }finally{if(id===scanId) $('scan').textContent='可手動輸入或辨識車牌'}
+}
+function restore(){
+  const data=JSON.parse(localStorage.getItem(key));
+  if(!data) return;
+  active=new Map(data.cars);
+  records=data.records;
+  offset=data.offset;
+}
+try{restore()}catch{$('warn').textContent='本機資料讀取失敗。'}
+render();
+setInterval(()=>{if(!$('pay').open)render()},10000);
+</script></html>
