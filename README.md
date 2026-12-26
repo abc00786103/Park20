@@ -1,6 +1,6 @@
 # Park 20 智慧停車場管理系統
 
-資料結構期末專案。將 index.html 與 plate.png 放在同一目錄。直接以瀏覽器開啟 index.html 可操作基本功能。建議以 GitHub Pages 或 localhost 執行，例如在此目錄執行 python -m http.server 8000 後開啟 http://localhost:8000 。
+資料結構期末專案。將 index.html 與 plate.png 放在同一目錄。直接以瀏覽器開啟 index.html 可操作基本功能。建議以 GitHub Pages 或 localhost 執行。
 
 ## 操作與驗收
 
